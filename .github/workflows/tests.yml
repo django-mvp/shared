@@ -35,6 +35,10 @@ on:
         description: 'Whether to install Playwright browsers before running tests'
         type: boolean
         default: false
+      browser-marker:
+        description: 'pytest marker of the browser tests, e.g. e2e. When set, only the coverage leg runs them and installs Playwright; every other leg runs -m "not <marker>". Leave empty to run every test on every leg'
+        type: string
+        default: ''
       parallel:
         description: 'Whether to run the tests across one pytest-xdist worker per logical core. Set to false for a suite that only passes when run serially'
         type: boolean
@@ -59,6 +63,10 @@ jobs:
         django-version: ${{ fromJson(inputs.django-versions) }}
       fail-fast: false
     env:
+      IS_COVERAGE_RUN: ${{ matrix.python-version == inputs.coverage-python-version && matrix.django-version == inputs.coverage-django-version }}
+      # Browser tests behave the same on every Python and Django release, and they
+      # are most of a suite's time, so with a marker set they run on one leg only.
+      RUNS_BROWSER_TESTS: ${{ inputs.install-playwright && (inputs.browser-marker == '' || (matrix.python-version == inputs.coverage-python-version && matrix.django-version == inputs.coverage-django-version)) }}
       # `uv run` normally re-syncs the environment to uv.lock before every
       # command. Here that would quietly undo the Django version installed for
       # this matrix leg and run every leg against the locked Django instead. The
@@ -90,7 +98,7 @@ jobs:
           uv run python -c "import django, os, sys; want = os.environ['DJANGO_VERSION']; got = '.'.join(map(str, django.VERSION[:2])); print(f'Django {django.__version__}'); sys.exit(0 if got == want else f'expected Django {want}, got {got}')"
 
       - name: Resolve Playwright version
-        if: inputs.install-playwright
+        if: env.RUNS_BROWSER_TESTS == 'true'
         id: playwright-version
         run: |
           # Assigned on its own line so a failing lookup fails the step, rather
@@ -99,21 +107,21 @@ jobs:
           echo "version=${version}" >> "$GITHUB_OUTPUT"
 
       - name: Cache Playwright browsers
-        if: inputs.install-playwright
+        if: env.RUNS_BROWSER_TESTS == 'true'
         uses: actions/cache@v6
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
 
       - name: Install Playwright browsers
-        if: inputs.install-playwright
+        if: env.RUNS_BROWSER_TESTS == 'true'
         run: uv run playwright install --with-deps chromium
 
       - name: Run tests
         env:
-          IS_COVERAGE_RUN: ${{ matrix.python-version == inputs.coverage-python-version && matrix.django-version == inputs.coverage-django-version }}
           PARALLEL: ${{ inputs.parallel }}
           COVERAGE_PACKAGE: ${{ inputs.coverage-package }}
+          BROWSER_MARKER: ${{ inputs.browser-marker }}
         run: |
           args=()
           if [ "$PARALLEL" = "true" ]; then
@@ -127,6 +135,9 @@ jobs:
           fi
           if [ "$IS_COVERAGE_RUN" = "true" ]; then
             args+=("--cov=${COVERAGE_PACKAGE}" --cov-report=xml)
+          elif [ -n "$BROWSER_MARKER" ]; then
+            echo "::notice::Tests marked ${BROWSER_MARKER} run on the coverage leg only."
+            args+=(-m "not ${BROWSER_MARKER}")
           fi
           uv run pytest "${args[@]}"
 
