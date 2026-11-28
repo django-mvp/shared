@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `templates/pre-commit-config.yaml` that checks docstring sections against each
   signature.
 - `parallel` and `timeout-minutes` inputs on the reusable tests workflow.
+- A `browser-marker` input on the reusable tests workflow. With it set, the tests carrying
+  that marker, and the Playwright install, run on the coverage leg only.
 
 ### Changed
 

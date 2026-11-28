@@ -325,6 +325,7 @@ Optional inputs:
 - coverage-python-version (default: 3.13)
 - coverage-django-version (default: 5.2)
 - install-playwright (default: false)
+- browser-marker (default: empty)
 - parallel (default: true)
 - timeout-minutes (default: 10)
 
@@ -343,6 +344,22 @@ gets a serial run, with a notice in the job log. Under pytest-xdist each worker 
 test database and its own live server, so tests have to be independent of each other and
 of the order they run in. Set `parallel: false` for a suite that only passes when run
 serially.
+
+Browser tests behave the same on every Python and Django release and take most of a suite's
+time. Set `browser-marker` to the marker they carry, for example `e2e`, and only the coverage
+leg (`coverage-python-version`, `coverage-django-version`) installs Playwright and runs them.
+Every other leg runs `pytest -m "not <marker>"`. Leave it empty to run every test on every
+leg.
+
+```yaml
+jobs:
+  call-tests:
+    uses: django-mvp/shared/.github/workflows/tests.yml@v0.7.0
+    with:
+      coverage-package: mvp
+      install-playwright: true
+      browser-marker: e2e
+```
 
 The workflow passes `-n logical` on the command line, which takes precedence over a `-n`
 in the repository's own pytest configuration. It sets nothing else. A repository that
