@@ -3,7 +3,7 @@
 name = "mvp-shared"
 description = "Shared tooling and reusable GitHub Actions workflows for downstream django-mvp repositories."
 license = "MIT"
-version = "0.6.0"
+version = "0.7.0"
 readme = "README.md"
 authors = [{ name = "Sam", email = "samuel.scott.jennings@gmail.com" }]
 requires-python = '>=3.12,<4'
