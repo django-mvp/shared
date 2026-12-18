@@ -99,8 +99,8 @@ jobs:
           }
 
           list_conflicting() {
-            local attempt prs
-            for attempt in 1 2 3 4; do
+            local prs
+            for _ in 1 2 3 4; do
               prs="$(gh pr list --state open --base "$BASE" --limit 100 \
                 --json number,headRefName,isCrossRepository,mergeable)"
               # GitHub works out `mergeable` lazily after a push; ask again while it is unknown.

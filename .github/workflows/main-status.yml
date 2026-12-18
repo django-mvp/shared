@@ -74,6 +74,7 @@ jobs:
 
           case "$RESULT" in
             failure)
+              # shellcheck disable=SC2016 # the backticks are Markdown, not a command
               body="$(printf 'Tests failed on `%s` at commit %s.\n\nFailing run: %s\n\nThis issue is rewritten with the latest failing run, and closes itself when the tests pass on the default branch again.\n' \
                 "${GITHUB_REF_NAME}" "${SHA:0:7}" "$RUN_URL")"
               if [ -n "$existing" ]; then
