@@ -278,6 +278,99 @@ it sets one, and the latest release otherwise.
 Package metadata is checked with `twine check` over the built wheel and sdist, which reads
 it the way PyPI's upload endpoint does.
 
+### Draft pull requests and skipped tests
+
+A draft pull request runs no checks from `build.yml`, `tests.yml` or `docs.yml`. Callers
+add `ready_for_review` to the `pull_request` types, so marking the pull request ready starts
+them:
+
+```yaml
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+```
+
+Without it, a pull request marked ready has no checks until the next push.
+
+`tests.yml` starts with a cheap `Scope` job that reads the diff. The tests are skipped when
+every changed file is documentation (`docs/`, `*.md`, `*.rst`, `changelog.d/`,
+`.readthedocs.yaml`), or when the change is a release and nothing else: the version line in
+`pyproject.toml`, the project's own entry in `uv.lock`, `CHANGELOG.md` and `changelog.d/`.
+The same rule applies to a push to the default branch, so merging a release pull request
+does not run the suite again. A diff that cannot be read runs the tests.
+
+Do not add `paths:` filters to the triggers. A workflow that never starts leaves its
+required checks pending, and the pull request can never merge. A skipped test leg still
+starts, runs no step, and reports success under its usual name, so required check names do
+not change. (A matrix job skipped with `if:` reports under the unexpanded name,
+`Test Python ${{ matrix.python-version }}, ...`, which no required check matches.) The
+workflow's `ran` output says whether the tests ran.
+
+### Failing tests on the default branch
+
+`main-status.yml` keeps one open issue, "Tests failing on main", labelled `main-failing`.
+It is opened, or its body rewritten with the latest failing run, when the tests fail on a
+push to the default branch, and closed when they pass again. A push that needed no tests
+leaves it as it is. No comment is added per run.
+
+```yaml
+  report-main:
+    needs: call-tests
+    if: ${{ always() && github.event_name == 'push' }}
+    permissions:
+      issues: write
+    uses: django-mvp/shared/.github/workflows/main-status.yml@v0.8.0
+    with:
+      result: ${{ needs.call-tests.result }}
+      ran: ${{ needs.call-tests.outputs.ran }}
+```
+
+### Conflicting lockfiles
+
+`fix-lockfile-conflicts.yml` runs on a push to the default branch. For each open pull
+request from a branch in the same repository that now conflicts with it, it merges the
+default branch into the branch when the only conflicted files are `uv.lock` or
+`package-lock.json`. It takes the default branch's copy, regenerates it with `uv lock` or
+`npm install --package-lock-only`, and pushes the merge commit. Any other conflict, a fork
+and a Dependabot branch are left alone.
+
+```yaml
+  fix-lockfiles:
+    if: ${{ github.event_name == 'push' }}
+    permissions:
+      contents: write
+      pull-requests: read
+    uses: django-mvp/shared/.github/workflows/fix-lockfile-conflicts.yml@v0.8.0
+```
+
+It pushes with `GITHUB_TOKEN`, and GitHub starts no workflows for a push made with that
+token. The branch's checks do not run on the merge commit until someone pushes to it or
+closes and reopens the pull request.
+
+### Changelog fragments
+
+A repository can keep its changelog entries as files in `changelog.d/` instead of editing
+`## [Unreleased]`, so two pull requests never conflict in `CHANGELOG.md`. Each change adds
+a fragment (`uvx scriv create`) with its entries under a Keep a Changelog heading:
+`### Added`, `### Changed`, `### Deprecated`, `### Removed`, `### Fixed` or `### Security`.
+
+`prepare-release.yml` collects the fragments with [scriv](https://scriv.readthedocs.io/)
+into a `## [vX.Y.Z] - date` section placed under `## [Unreleased]`, in the layout the
+changelog already has, and deletes them. A repository with no `changelog.d/` fragments
+keeps the earlier behaviour: whatever is under `## [Unreleased]` becomes the new section.
+A changelog with entries under `## [Unreleased]` and fragments at once stops the release,
+because the two would end up in separate sections.
+
+To create fragments locally, paste `templates/scriv.toml` into `pyproject.toml`. The
+release uses the same settings when a repository has none.
+
+`unreleased-changes.yml` answers whether the waiting fragments are all fixes. Its
+`only-fixes` output is `true` when there is at least one fragment and every entry is under
+`### Fixed` or `### Security`, which a scheduled patch release can check before it runs
+`prepare-release.yml`.
+
 ### Build
 
 Reusable workflow: .github/workflows/build.yml

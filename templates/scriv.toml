@@ -1,0 +1,12 @@
+# Changelog fragments with scriv. Paste this table into pyproject.toml.
+#
+# Each change adds a file to changelog.d/ (`scriv create`) with its entries under a Keep a
+# Changelog heading. The release workflow collects them into CHANGELOG.md under the new version,
+# in the layout the changelog already has: `## [vX.Y.Z] - date`, then `### Added` and so on.
+[tool.scriv]
+format = "md"
+fragment_directory = "changelog.d"
+categories = ["Added", "Changed", "Deprecated", "Removed", "Fixed", "Security"]
+md_header_level = "2"
+md_html_anchors = false
+entry_title_template = "[v{{ version }}] - {{ date.strftime('%Y-%m-%d') }}"

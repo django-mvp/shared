@@ -1,7 +1,26 @@
 name: Tests
 
+# Drafts and unchanged-code changes cost no test minutes. A first, cheap `scope` job reads
+# the diff and decides whether the suite runs:
+#
+#   - the pull request is a draft: nothing runs, not even `scope`. Callers add
+#     `ready_for_review` to their `pull_request` types so that marking it ready starts the checks.
+#   - every changed file is documentation: the matrix legs start and report success without
+#     running a step.
+#   - the change is a release and nothing else (the version line in pyproject.toml, the project's
+#     own entry in uv.lock, CHANGELOG.md, changelog.d/): the same.
+#
+# The matrix legs are never skipped at job level. A matrix job skipped by `if:` reports its check
+# under the unexpanded name (`Test Python ${{ matrix.python-version }}, ...`), so the required
+# checks, which carry the expanded names, would wait forever. Gating the steps keeps each
+# required check name and reports it as passed.
+
 on:
   workflow_call:
+    outputs:
+      ran:
+        description: "'true' when the test suite ran, 'false' when the change did not need it"
+        value: ${{ jobs.scope.outputs.run-tests }}
     secrets:
       CODECOV_TOKEN:
         description: 'Codecov upload token. Optional: without it the upload is attempted anonymously, which Codecov only accepts for public repositories whose owner has turned off the token requirement.'
@@ -53,7 +72,142 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  scope:
+    name: Scope
+    if: ${{ github.event.pull_request.draft != true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run-tests: ${{ steps.scope.outputs.run-tests }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          # On a pull request this is the merge commit, whose two parents are the base and the head.
+          fetch-depth: 2
+
+      - name: Collect the diff
+        id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          : > "$RUNNER_TEMP/changes.diff"
+          echo "usable=false" >> "$GITHUB_OUTPUT"
+          case "$EVENT" in
+            pull_request) base="HEAD^1" ;;
+            push)
+              # A new branch or a forced push has no base to compare with.
+              if [ -z "$BEFORE" ] || [ "${BEFORE//0/}" = "" ]; then exit 0; fi
+              if ! git fetch --no-tags --depth=1 --quiet origin "$BEFORE"; then exit 0; fi
+              base="$BEFORE"
+              ;;
+            *) exit 0 ;;
+          esac
+          git diff --no-renames --unified=1 "$base" HEAD > "$RUNNER_TEMP/changes.diff"
+          echo "usable=true" >> "$GITHUB_OUTPUT"
+
+      - name: Decide whether the tests run
+        id: scope
+        env:
+          USABLE: ${{ steps.diff.outputs.usable }}
+        run: |
+          python3 - "$RUNNER_TEMP/changes.diff" <<'PY'
+          import os
+          import re
+          import sys
+          import tomllib
+
+          DOC_DIRS = ("docs/", "doc/", "changelog.d/", ".github/ISSUE_TEMPLATE/")
+          DOC_SUFFIXES = (".md", ".rst")
+          DOC_NAMES = {"LICENSE", "LICENSE.txt", "CODEOWNERS", ".readthedocs.yaml", ".readthedocs.yml"}
+          RELEASE_FILES = {"pyproject.toml", "uv.lock", "CHANGELOG.md"}
+          VERSION_LINE = re.compile(r'^[+-]version = "[^"]*"$')
+
+
+          def is_docs(path):
+              if path.startswith(DOC_DIRS):
+                  return True
+              if "/" not in path or path.startswith(".github/"):
+                  return path.endswith(DOC_SUFFIXES) or path.split("/")[-1] in DOC_NAMES
+              return path.rsplit("/", 1)[-1].upper() in {"README.MD", "README.RST"}
+
+
+          def parse(text):
+              """Map each changed path to its changed lines and the line before each change."""
+              files, current = {}, None
+              for line in text.splitlines():
+                  if line.startswith("diff --git "):
+                      current = line.rsplit(" b/", 1)[1]
+                      files[current] = {"changed": [], "context": []}
+                  elif current is None or line.startswith(("--- ", "+++ ", "@@", "index ")):
+                      continue
+                  elif line[:1] in "+-":
+                      files[current]["changed"].append(line)
+                  elif line[:1] == " ":
+                      files[current]["context"].append(line[1:])
+              return files
+
+
+          def is_version_bump(info, project_name, is_lock):
+              changed = info["changed"]
+              if len(changed) != 2 or not all(VERSION_LINE.match(c) for c in changed):
+                  return False
+              if changed[0][0] != "-" or changed[1][0] != "+":
+                  return False
+              if is_lock:
+                  # The line above the version is the package's name: it must be this project.
+                  want = re.sub(r"[-_.]+", "-", project_name).lower()
+                  return any(
+                      re.sub(r"[-_.]+", "-", c[len('name = "'):-1]).lower() == want
+                      for c in info["context"]
+                      if c.startswith('name = "') and c.endswith('"')
+                  )
+              return True
+
+
+          def decide(text, project_name):
+              files = parse(text)
+              if not files:
+                  return True, "no changed files could be read"
+              for path, info in files.items():
+                  if is_docs(path):
+                      continue
+                  if path in RELEASE_FILES or path.startswith("changelog.d/"):
+                      if path == "pyproject.toml" and not is_version_bump(info, project_name, False):
+                          return True, f"{path} changed beyond its version line"
+                      if path == "uv.lock" and not is_version_bump(info, project_name, True):
+                          return True, f"{path} changed beyond the project's own version"
+                      continue
+                  return True, f"{path} is code or configuration"
+              only_docs = all(is_docs(p) for p in files)
+              return False, "only documentation changed" if only_docs else "only a release changed"
+
+
+          def main(diff_path):
+              if os.environ.get("USABLE") != "true":
+                  return True, "no diff to compare, so the tests run"
+              try:
+                  with open("pyproject.toml", "rb") as f:
+                      name = tomllib.load(f)["project"]["name"]
+              except (OSError, KeyError, tomllib.TOMLDecodeError):
+                  name = ""
+              with open(diff_path, encoding="utf-8", errors="replace") as f:
+                  return decide(f.read(), name)
+
+
+          if __name__ == "__main__":
+              run, reason = main(sys.argv[1])
+              print(f"run-tests={'true' if run else 'false'}")
+              print(reason, file=sys.stderr)
+              with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                  out.write(f"run-tests={'true' if run else 'false'}\n")
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+                  out.write(f"Tests {'run' if run else 'skipped'}: {reason}.\n")
+          PY
+
   test:
+    needs: scope
     runs-on: ubuntu-latest
     name: Test Python ${{ matrix.python-version }}, Django ${{ matrix.django-version }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
@@ -74,10 +228,16 @@ jobs:
       UV_NO_SYNC: "1"
 
     steps:
+      - name: Say why the legs are empty
+        if: ${{ needs.scope.outputs.run-tests != 'true' }}
+        run: echo "::notice::The tests did not run, because the change needs none. See the Scope job."
+
       - name: Check out
+        if: ${{ needs.scope.outputs.run-tests == 'true' }}
         uses: actions/checkout@v7
 
       - name: Install uv
+        if: ${{ needs.scope.outputs.run-tests == 'true' }}
         uses: astral-sh/setup-uv@v10.4.0
         with:
           python-version: ${{ matrix.python-version }}
@@ -87,9 +247,11 @@ jobs:
       # --locked fails the job when uv.lock is out of date with pyproject.toml,
       # rather than re-resolving and testing whatever that happens to produce.
       - name: Sync dependencies
+        if: ${{ needs.scope.outputs.run-tests == 'true' }}
         run: uv sync --locked ${{ inputs.uv-sync-args }}
 
       - name: Pin Django version
+        if: ${{ needs.scope.outputs.run-tests == 'true' }}
         env:
           DJANGO_VERSION: ${{ matrix.django-version }}
         run: |
@@ -98,7 +260,7 @@ jobs:
           uv run python -c "import django, os, sys; want = os.environ['DJANGO_VERSION']; got = '.'.join(map(str, django.VERSION[:2])); print(f'Django {django.__version__}'); sys.exit(0 if got == want else f'expected Django {want}, got {got}')"
 
       - name: Resolve Playwright version
-        if: env.RUNS_BROWSER_TESTS == 'true'
+        if: ${{ needs.scope.outputs.run-tests == 'true' && (env.RUNS_BROWSER_TESTS == 'true') }}
         id: playwright-version
         run: |
           # Assigned on its own line so a failing lookup fails the step, rather
@@ -107,17 +269,18 @@ jobs:
           echo "version=${version}" >> "$GITHUB_OUTPUT"
 
       - name: Cache Playwright browsers
-        if: env.RUNS_BROWSER_TESTS == 'true'
+        if: ${{ needs.scope.outputs.run-tests == 'true' && (env.RUNS_BROWSER_TESTS == 'true') }}
         uses: actions/cache@v6
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
 
       - name: Install Playwright browsers
-        if: env.RUNS_BROWSER_TESTS == 'true'
+        if: ${{ needs.scope.outputs.run-tests == 'true' && (env.RUNS_BROWSER_TESTS == 'true') }}
         run: uv run playwright install --with-deps chromium
 
       - name: Run tests
+        if: ${{ needs.scope.outputs.run-tests == 'true' }}
         env:
           PARALLEL: ${{ inputs.parallel }}
           COVERAGE_PACKAGE: ${{ inputs.coverage-package }}
@@ -142,7 +305,7 @@ jobs:
           uv run pytest "${args[@]}"
 
       - name: Upload coverage to Codecov
-        if: matrix.python-version == inputs.coverage-python-version && matrix.django-version == inputs.coverage-django-version
+        if: ${{ needs.scope.outputs.run-tests == 'true' && (matrix.python-version == inputs.coverage-python-version && matrix.django-version == inputs.coverage-django-version) }}
         uses: codecov/codecov-action@v7
         with:
           files: ./coverage.xml
