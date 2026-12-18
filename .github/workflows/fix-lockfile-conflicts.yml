@@ -1,0 +1,127 @@
+name: Fix Lockfile Conflicts
+
+# After a push to the default branch, finds the open pull requests from branches in this
+# repository that now conflict with it. When the only conflicted files are `uv.lock` and
+# `package-lock.json`, it merges the default branch into the pull request's branch, takes the
+# default branch's copy of each lockfile, regenerates it (`uv lock`, `npm install
+# --package-lock-only`) and pushes the merge commit. A pull request that conflicts anywhere else,
+# one from a fork and a Dependabot branch are left alone.
+#
+# A caller runs it on a push to the default branch:
+#
+#     fix-lockfiles:
+#       if: ${{ github.event_name == 'push' }}
+#       permissions:
+#         contents: write
+#         pull-requests: read
+#       uses: django-mvp/shared/.github/workflows/fix-lockfile-conflicts.yml@<version>
+#
+# The push is made with the workflow's token, and GitHub starts no workflows for a push made
+# with that token. The pull request's checks therefore do not run on the merge commit until
+# someone pushes to the branch or closes and reopens the pull request.
+
+on:
+  workflow_call:
+
+permissions:
+  contents: write
+  pull-requests: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  fix:
+    name: Fix lockfile conflicts
+    if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.0
+
+      - name: Merge the default branch into conflicting pull requests
+        id: fix
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.repository.default_branch }}
+        run: |
+          set -uo pipefail
+
+          lockfile_conflicts_only() {
+            # True when every conflicted path is a lockfile.
+            local f
+            [ -n "$1" ] || return 1
+            while IFS= read -r f; do
+              case "$(basename "$f")" in
+                uv.lock | package-lock.json) ;;
+                *) return 1 ;;
+              esac
+            done <<< "$1"
+          }
+
+          resolve_branch() {
+            local branch="$1" conflicted f dir
+            git fetch --quiet origin "$branch" || return 1
+            git checkout --quiet -B lockfile-fix "origin/$branch" || return 1
+            if git merge --no-edit --quiet "origin/$BASE" >/dev/null 2>&1; then
+              echo "$branch: merges cleanly now; leaving it alone."
+              git reset --quiet --hard "origin/$branch"
+              return 0
+            fi
+            conflicted="$(git diff --name-only --diff-filter=U)"
+            if ! lockfile_conflicts_only "$conflicted"; then
+              echo "$branch: conflicts beyond the lockfiles; leaving it alone."
+              git merge --abort
+              return 0
+            fi
+            while IFS= read -r f; do
+              git checkout "origin/$BASE" -- "$f" || { git merge --abort; return 1; }
+              dir="$(dirname "$f")"
+              case "$(basename "$f")" in
+                uv.lock) (cd "$dir" && uv lock) ;;
+                package-lock.json) (cd "$dir" && npm install --package-lock-only --ignore-scripts) ;;
+              esac || { echo "$branch: could not regenerate $f; leaving it alone."; git merge --abort; return 0; }
+              git add -- "$f"
+            done <<< "$conflicted"
+            git commit --quiet --no-edit || return 1
+            if git push --quiet origin "HEAD:refs/heads/$branch"; then
+              echo "$branch: merged $BASE and regenerated: $(echo "$conflicted" | tr '\n' ' ')"
+            else
+              echo "::warning::$branch: the push was refused; leaving it alone."
+            fi
+          }
+
+          list_conflicting() {
+            local attempt prs
+            for attempt in 1 2 3 4; do
+              prs="$(gh pr list --state open --base "$BASE" --limit 100 \
+                --json number,headRefName,isCrossRepository,mergeable)"
+              # GitHub works out `mergeable` lazily after a push; ask again while it is unknown.
+              if ! echo "$prs" | jq -e 'any(.[]; .mergeable == "UNKNOWN")' >/dev/null; then break; fi
+              sleep 15
+            done
+            echo "$prs" | jq -r '.[]
+              | select(.mergeable == "CONFLICTING" and .isCrossRepository == false
+                       and (.headRefName | startswith("dependabot/") | not))
+              | .headRefName'
+          }
+
+          main() {
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            local branch
+            while IFS= read -r branch; do
+              [ -n "$branch" ] || continue
+              resolve_branch "$branch" || echo "::warning::$branch: could not be processed."
+              git checkout --quiet --detach "origin/$BASE"
+            done < <(list_conflicting)
+          }
+
+          if [ "${LOCKFILE_FIX_SOURCE_ONLY:-}" != "1" ]; then main; fi

@@ -22,8 +22,16 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  # A newer push to a pull request supersedes its running build. The default branch is never
+  # cancelled, because its run ends in a deploy.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build:
+    # A draft pull request builds nothing until it is marked ready for review.
+    if: ${{ github.event.pull_request.draft != true }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

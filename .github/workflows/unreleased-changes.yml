@@ -1,0 +1,86 @@
+name: Unreleased Changes
+
+# Answers one question about the changelog fragments waiting in `changelog.d/`: are they all
+# fixes? A caller that cuts a patch release on a schedule runs this first and goes on only when
+# `only-fixes` is true.
+#
+# `only-fixes` is true when there is at least one fragment and every entry in every fragment is
+# under the Fixed or Security heading. An entry under any other heading, or none, makes it false.
+
+on:
+  workflow_call:
+    inputs:
+      directory:
+        description: 'Directory holding the changelog fragments'
+        type: string
+        default: 'changelog.d'
+    outputs:
+      has-fragments:
+        description: "'true' when at least one fragment is waiting"
+        value: ${{ jobs.inspect.outputs.has-fragments }}
+      only-fixes:
+        description: "'true' when there are fragments and all of them are Fixed or Security"
+        value: ${{ jobs.inspect.outputs.only-fixes }}
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    name: Inspect fragments
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      has-fragments: ${{ steps.inspect.outputs.has-fragments }}
+      only-fixes: ${{ steps.inspect.outputs.only-fixes }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Read the fragments
+        id: inspect
+        env:
+          DIRECTORY: ${{ inputs.directory }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import re
+
+          FIXES = {"fixed", "security"}
+
+
+          def categories(text):
+              """Return the headings that have an entry under them; '' is an entry under none."""
+              found, current = set(), ""
+              text = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
+              for line in text.splitlines():
+                  heading = re.match(r"#{1,6}\s+(.*?)\s*#*\s*$", line)
+                  if heading:
+                      current = heading.group(1).strip().lower()
+                  elif line.strip():
+                      found.add(current)
+              return found
+
+
+          def inspect(directory):
+              fragments = [
+                  p
+                  for p in sorted(pathlib.Path(directory).glob("*.md"))
+                  if not p.name.upper().startswith("README")
+              ]
+              if not fragments:
+                  return False, False
+              seen = set()
+              for fragment in fragments:
+                  seen |= categories(fragment.read_text(encoding="utf-8"))
+              return True, bool(seen) and seen <= FIXES
+
+
+          if __name__ == "__main__":
+              has, only = inspect(os.environ.get("DIRECTORY", "changelog.d"))
+              lines = f"has-fragments={str(has).lower()}\nonly-fixes={str(only).lower()}\n"
+              print(lines, end="")
+              with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                  out.write(lines)
+          PY

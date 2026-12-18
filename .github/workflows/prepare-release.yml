@@ -108,11 +108,47 @@ jobs:
             exit 1
           fi
 
+      # A repository that keeps changelog fragments in `changelog.d/` gets them collected into a
+      # section for this version with scriv. One without fragments keeps the earlier behaviour:
+      # whatever sits under `## [Unreleased]` becomes this version's section.
       - name: Update changelog
         env:
           VERSION: ${{ steps.bump.outputs.version }}
         run: |
-          if [ -f CHANGELOG.md ] && grep -q '^## \[Unreleased\]' CHANGELOG.md; then
+          fragments="$(find changelog.d -maxdepth 1 -type f -name '*.md' ! -iname 'README*' -print 2>/dev/null || true)"
+          if [ -n "$fragments" ]; then
+            if [ ! -f CHANGELOG.md ] || ! grep -q '^## \[Unreleased\]' CHANGELOG.md; then
+              echo "::error::changelog.d has fragments, but CHANGELOG.md has no '## [Unreleased]' heading to collect them under."
+              exit 1
+            fi
+            # Fragments and hand-written entries under Unreleased would be sorted into two
+            # sections for one version. Refuse rather than guess.
+            written="$(awk '/^## \[Unreleased\]/{f=1; next} /^## /{f=0} f && NF && !/scriv-insert-here/' CHANGELOG.md)"
+            if [ -n "$written" ]; then
+              echo "::error::CHANGELOG.md has entries under '## [Unreleased]' as well as fragments in changelog.d. Move them into fragments."
+              exit 1
+            fi
+            if ! grep -q 'scriv-insert-here' CHANGELOG.md; then
+              sed -i 's/^## \[Unreleased\]$/## [Unreleased]\n\n<!-- scriv-insert-here -->/' CHANGELOG.md
+            fi
+            # A repository with no scriv settings gets the Keep a Changelog layout; the same
+            # settings are in templates/scriv.toml for a repository that wants them locally.
+            if ! grep -qs '^\[tool\.scriv\]' pyproject.toml && [ ! -f changelog.d/scriv.ini ]; then
+              cat > changelog.d/scriv.ini <<'INI'
+          [scriv]
+          format = md
+          fragment_directory = changelog.d
+          categories = Added, Changed, Deprecated, Removed, Fixed, Security
+          md_header_level = 2
+          md_html_anchors = false
+          entry_title_template = [v{{ version }}] - {{ date.strftime('%%Y-%%m-%%d') }}
+          INI
+              rm_ini=1
+            fi
+            uvx --from "scriv[toml]==1.8.2" scriv collect --version "$VERSION"
+            if [ "${rm_ini:-}" = "1" ]; then rm -f changelog.d/scriv.ini; fi
+            echo "CHANGELOG.md: collected the fragments into v$VERSION"
+          elif [ -f CHANGELOG.md ] && grep -q '^## \[Unreleased\]' CHANGELOG.md; then
             DATE="$(date +%Y-%m-%d)"
             sed -i "s/^## \[Unreleased\]/## [Unreleased]\n\n## [v${VERSION}] - ${DATE}/" CHANGELOG.md
             echo "CHANGELOG.md: opened section for v$VERSION"
@@ -130,6 +166,7 @@ jobs:
           git checkout -b "release/v$VERSION"
           git add pyproject.toml uv.lock
           [ -f CHANGELOG.md ] && git add CHANGELOG.md
+          [ -d changelog.d ] && git add -A changelog.d
           git commit -m "chore: release v$VERSION"
           git push -u origin "release/v$VERSION"
           gh pr create \
