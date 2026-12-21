@@ -7,6 +7,7 @@ name: Main Status
 #       needs: call-tests
 #       if: ${{ always() && github.event_name == 'push' }}
 #       permissions:
+#         contents: read
 #         issues: write
 #       uses: django-mvp/shared/.github/workflows/main-status.yml@<version>
 #       with:

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The documented `main-status.yml` caller now grants `contents: read` as well as `issues: write`.
+  With only `issues: write`, GitHub fails the caller's whole workflow at startup.
+
 ## [v0.8.0] - 2026-12-21
 
 ### Added
