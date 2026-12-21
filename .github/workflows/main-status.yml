@@ -1,0 +1,104 @@
+name: Main Status
+
+# Keeps one open issue, "Tests failing on main", in step with the default branch. A caller runs
+# this after its tests on a push to the default branch:
+#
+#     report-main:
+#       needs: call-tests
+#       if: ${{ always() && github.event_name == 'push' }}
+#       permissions:
+#         issues: write
+#       uses: django-mvp/shared/.github/workflows/main-status.yml@<version>
+#       with:
+#         result: ${{ needs.call-tests.result }}
+#         ran: ${{ needs.call-tests.outputs.ran }}
+#
+# - Tests failed: the open issue is updated with the failing run, or one is opened. The body is
+#   rewritten each time; no comment is added per run.
+# - Tests passed on a run that ran them: the open issue is closed.
+# - Anything else (cancelled, or a change that needed no tests): nothing happens, so a
+#   documentation commit does not close the issue while main is still red.
+#
+# It uses the workflow's own token, so nothing here needs a personal access token.
+
+on:
+  workflow_call:
+    inputs:
+      result:
+        description: "Result of the tests job: success, failure, cancelled or skipped"
+        type: string
+        required: true
+      ran:
+        description: "The tests workflow's `ran` output. Anything but 'true' means the tests did not run on this commit"
+        type: string
+        default: 'true'
+      title:
+        description: 'Title of the issue'
+        type: string
+        default: 'Tests failing on main'
+      label:
+        description: 'Label that marks the issue. Created when missing'
+        type: string
+        default: 'main-failing'
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  report:
+    name: Report main status
+    # Only the default branch is tracked. A caller that runs this on other branches gets no-ops.
+    if: ${{ github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Open, update or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ inputs.result }}
+          RAN: ${{ inputs.ran }}
+          TITLE: ${{ inputs.title }}
+          LABEL: ${{ inputs.label }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          existing="$(gh issue list --repo "$REPO" --state open --label "$LABEL" --limit 100 \
+            --json number,title | jq -r --arg t "$TITLE" '[.[] | select(.title == $t)][0].number // empty')"
+
+          case "$RESULT" in
+            failure)
+              # shellcheck disable=SC2016 # the backticks are Markdown, not a command
+              body="$(printf 'Tests failed on `%s` at commit %s.\n\nFailing run: %s\n\nThis issue is rewritten with the latest failing run, and closes itself when the tests pass on the default branch again.\n' \
+                "${GITHUB_REF_NAME}" "${SHA:0:7}" "$RUN_URL")"
+              if [ -n "$existing" ]; then
+                gh issue edit "$existing" --repo "$REPO" --body "$body"
+                echo "Updated issue $existing."
+              else
+                if ! gh label list --repo "$REPO" --limit 200 --json name --jq '.[].name' | grep -qxF "$LABEL"; then
+                  gh label create "$LABEL" --repo "$REPO" --color B60205 \
+                    --description "The tests fail on the default branch"
+                fi
+                gh issue create --repo "$REPO" --title "$TITLE" --label "$LABEL" --body "$body"
+              fi
+              ;;
+            success)
+              if [ "$RAN" != "true" ]; then
+                echo "The tests did not run on this commit; leaving the issue as it is."
+              elif [ -n "$existing" ]; then
+                gh issue close "$existing" --repo "$REPO" --reason completed
+                echo "Closed issue $existing."
+              else
+                echo "The tests pass and no issue is open."
+              fi
+              ;;
+            *)
+              echo "Result is '$RESULT'; leaving the issue as it is."
+              ;;
+          esac
