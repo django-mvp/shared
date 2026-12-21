@@ -320,6 +320,7 @@ leaves it as it is. No comment is added per run.
     needs: call-tests
     if: ${{ always() && github.event_name == 'push' }}
     permissions:
+      contents: read
       issues: write
     uses: django-mvp/shared/.github/workflows/main-status.yml@v0.8.0
     with:
