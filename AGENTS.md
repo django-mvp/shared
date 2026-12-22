@@ -20,6 +20,13 @@ templates (pre-commit) that downstream repos copy. It ships no runtime code. See
 - **Bump the version:** `uv version` — never edit `pyproject.toml` alone, because `uv.lock`
   records the project's own version too
 
+## Changelog
+
+Record each change as a file in `changelog.d/` (`uvx scriv create`), with its entries under one
+of `### Added`, `### Changed`, `### Deprecated`, `### Removed`, `### Fixed` or `### Security`.
+Never edit `CHANGELOG.md`: Prepare Release collects the files into it under the new version
+and deletes them.
+
 ## Agent skills
 
 ### Issue tracker

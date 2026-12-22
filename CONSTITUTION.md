@@ -37,7 +37,7 @@ workflows are never fast-lane work.
 
 ### Article VI — Documentation
 Every reusable-workflow input/output, composite-action input, extras bundle, and template
-is documented in the README, and recorded in `CHANGELOG.md`, in the same PR that changes it.
+is documented in the README, and recorded as a file in `changelog.d/`, in the same PR that changes it.
 Docstrings and code comments follow
 [`docs/contributing/standards/code-documentation.md`](docs/contributing/standards/code-documentation.md).
 As a package, the README follows the README standard used across these repositories: a
@@ -125,7 +125,7 @@ this bundle, which is where the models, the strings and the tests live.
 
 Read at plan and review; applies to every change.
 - `uv lock --check`, `uv build` and `twine check` pass; `actionlint` clean.
-- Every interface change (Article VIII surface) updates README + CHANGELOG in the same PR.
+- Every interface change (Article VIII surface) updates the README and adds a `changelog.d/` fragment in the same PR.
 - Bundle changes re-lock (`uv lock`) in the same PR.
 
 **Package-specific** (this repo is `kind: package`, distributed by git tag — ADR 0001):
