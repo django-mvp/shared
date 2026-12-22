@@ -582,7 +582,9 @@ changing a workflow, a bundle or a template, and name the downstream surface it 
 
 ## Changelog
 
-Changes are recorded in [`CHANGELOG.md`](https://github.com/django-mvp/shared/blob/main/CHANGELOG.md).
+Released changes are in [`CHANGELOG.md`](https://github.com/django-mvp/shared/blob/main/CHANGELOG.md).
+Record each change as a file in `changelog.d/` (`uvx scriv create`) and never edit `CHANGELOG.md`;
+the release collects the files into it.
 
 ## License
 
