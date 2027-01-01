@@ -238,7 +238,7 @@ jobs:
 
       - name: Install uv
         if: ${{ needs.scope.outputs.run-tests == 'true' }}
-        uses: astral-sh/setup-uv@v10.4.0
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: ${{ matrix.python-version }}
           enable-cache: true
